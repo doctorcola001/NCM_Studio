@@ -171,7 +171,7 @@ def test_tags_and_cover_written(tmp_path):
     from mutagen import File
     ncm = make_ncm(tmp_path, FLAC, 'x.ncm', META, COVER.read_bytes())
     out = dump(ncm, out_dir=tmp_path / 'out', use_title=True)
-    assert out.name == '夜航西飞.flac'
+    assert out.name == '夜航西飞 - 张三, 李四.flac'
     audio = File(str(out))
     assert audio['title'] == ['夜航西飞']
     assert audio['album'] == ['雾海']
@@ -293,7 +293,7 @@ def test_out_dir_and_use_title(tmp_path):
     ncm = make_ncm(tmp_path, FLAC, 'src.ncm', {**META, 'format': 'flac'})
     out = dump(ncm, out_dir=tmp_path / 'nested' / 'dir', use_title=True)
     assert out.parent == tmp_path / 'nested' / 'dir'
-    assert out.name == '夜航西飞.flac'
+    assert out.name == '夜航西飞 - 张三, 李四.flac'
 
 
 def test_explicit_output_path(tmp_path):
@@ -338,3 +338,12 @@ def test_unique_path(tmp_path):
     p = tmp_path / 'a.mp3'
     p.write_bytes(b'x')
     assert unique_path(p).name == 'a (1).mp3'
+
+
+def test_output_name_never_keeps_ncm_suffix(tmp_path):
+    """歌名或源文件名带 .ncm 时也不能产 out 名带 .ncm 的畸形文件名。"""
+    ncm = make_ncm(tmp_path, FLAC, 'a.ncm.ncm', {**META, 'musicName': '某歌.ncm'})
+    out = dump(ncm, out_dir=tmp_path / 'out1')
+    assert out.name == '某歌 - 张三, 李四.flac'
+    out2 = dump(ncm, out_dir=tmp_path / 'out2', use_title=False)
+    assert out2.name == 'a.flac'

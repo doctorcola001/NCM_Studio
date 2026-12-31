@@ -226,6 +226,29 @@ def _sniff_format(head: bytes) -> str:
     return ''
 
 
+def _strip_ncm_suffix(name: str) -> str:
+    name = (name or '').strip()
+    while name.lower().endswith('.ncm'):
+        name = name[:-4].strip()
+    return name
+
+
+def _output_stem(info: NcmInfo, src: Path, use_title: bool) -> str:
+    """默认输出主干：「标题 - 歌手」（多歌手用逗号分隔），绝不残留 .ncm 后缀。
+
+    歌手在文件名里用逗号分隔，避免 safe_stem 把 '/' 转成 '_' 后难以阅读；
+    元数据缺失标题或 use_title=False 时退回源文件名主干，同样剥掉 .ncm 尾缀。
+    """
+    fallback = _strip_ncm_suffix(src.stem)
+    if use_title and info.music_name:
+        title = _strip_ncm_suffix(info.music_name)
+        artists = ', '.join(a for a in (_strip_ncm_suffix(a) for a in info.artists) if a)
+        raw = f'{title} - {artists}' if (title and artists) else (title or fallback)
+    else:
+        raw = fallback
+    return safe_stem(raw or fallback or 'untitled')
+
+
 def unique_path(path: Path) -> Path:
     """目标已存在时追加 (1)(2)…，供 UI 的“保留两份”模式使用。"""
     if not path.exists():
@@ -339,7 +362,7 @@ def dump(
     skip: bool = True,
     *,
     out_dir: str | os.PathLike | None = None,
-    use_title: bool = False,
+    use_title: bool = True,
     progress: Callable[[int, int], None] | None = None,
     tag: bool = True,
 ) -> Path | None:
@@ -350,7 +373,7 @@ def dump(
     output_path  显式输出路径，或 (info) -> path 的函数
     skip         True 且目标已存在时直接跳过，返回 None（兼容 v1 行为）
     out_dir      输出目录，缺省写回源文件所在目录
-    use_title    用歌曲元数据命名（否则沿用源文件主干名）
+    use_title    用「标题 - 歌手」命名（缺标题退回源文件名；False 则沿用源文件名主干）
     progress     progress(done_bytes, total_bytes)，按字节回报进度
     tag          是否写入标签与封面
 
@@ -389,7 +412,7 @@ def dump(
         elif output_path:
             target = Path(output_path)
         else:
-            stem = safe_stem(info.music_name if (use_title and info.music_name) else src.stem)
+            stem = _output_stem(info, src, use_title)
             folder = Path(out_dir) if out_dir else src.parent
             target = folder / f'{stem}.{info.fmt}'
 

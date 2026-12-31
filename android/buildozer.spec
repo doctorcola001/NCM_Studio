@@ -2,11 +2,11 @@
 title = NCM Studio
 package.name = ncmstudio
 package.domain = org.wb40
-version = 2.0.0
+version = 2.0.1
 
 source.dir = .
 source.include_exts = py,png,jpg,kv,atlas,otf,ttf,txt,json
-source.include_patterns = ncmdump/*.py,fonts/*.otf
+source.include_patterns = ncmdump/*.py,fonts/*.otf,assets/*.png
 source.exclude_dirs = tests,build,__pycache__,.venv
 source.exclude_patterns = tests/data/*,*.ncm,*.part
 

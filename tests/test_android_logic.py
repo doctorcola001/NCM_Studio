@@ -162,3 +162,29 @@ def test_start_without_selection_warns(app):
     app.files = []
     app.start()
     assert '请先' in app.status.text
+
+
+# --------------------------------------------------------------------------- #
+# SAF 导入与按钮回调回归
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize('display,segment,expected', [
+    ('夜航西飞.ncm', 'primary:Download/夜航西飞.ncm', '夜航西飞.ncm'),
+    ('夜航西飞', 'primary:Download/%E5%A4%9C%E8%88%AA%E8%A5%BF%E9%A3%9E.ncm', '夜航西飞.ncm'),
+    ('', 'folder/xxx.ncm', 'xxx.ncm'),
+    ('cover.jpg', 'folder/cover.jpg', ''),
+    ('.ncm', '', ''),                     # 只有扩展名没有主体
+])
+def test_ncm_display_name_fallback(display, segment, expected):
+    assert main.ncm_display_name(display, segment) == expected
+
+
+def test_show_out_dir_survives_widget_dispatch(app):
+    """模拟 Kivy 按钮 on_release 事件（会额外传 widget 参数），不能 TypeError。"""
+    app.btn_out.dispatch('on_release')
+    assert '输出' in app.status.text
+
+
+def test_unhandled_ui_exception_keeps_app_alive(app):
+    """UI 事件回调抛错时由 ExceptionManager 兜底，不再直接退出应用。"""
+    from kivy.base import ExceptionManager
+    assert ExceptionManager.handle_exception(TypeError('test')) == ExceptionManager.PASS

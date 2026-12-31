@@ -21,31 +21,44 @@ import tempfile
 import threading
 from pathlib import Path
 from threading import Thread
+from urllib.parse import unquote
 from uuid import uuid4
 
+from kivy.animation import Animation
 from kivy.app import App
+from kivy.base import ExceptionHandler, ExceptionManager
 from kivy.clock import Clock
+from kivy.core.image import Image as CoreImage
 from kivy.core.window import Window
+from kivy.graphics import Color, Line, Rectangle, RoundedRectangle
+from kivy.logger import Logger
 from kivy.metrics import dp
+from kivy.properties import NumericProperty
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.checkbox import CheckBox
 from kivy.uix.filechooser import FileChooserListView
+from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.label import Label
 from kivy.uix.progressbar import ProgressBar
 from kivy.uix.scrollview import ScrollView
+from kivy.uix.widget import Widget
 from kivy.utils import platform
 
 from ncmdump import NCMError, dump, read_info
 
 IS_ANDROID = platform == 'android'
 FONT_DIR = Path(__file__).resolve().parent / 'fonts'
+ASSETS_DIR = Path(__file__).resolve().parent / 'assets'
 
-BG = (0.055, 0.067, 0.09, 1)
-CARD = (0.082, 0.102, 0.137, 1)
-ACCENT = (0.184, 0.502, 0.929, 1)
-TEXT = (0.9, 0.93, 0.97, 1)
-MUTED = (0.55, 0.60, 0.67, 1)
+# Gemini 4 Neon 主题色：深紫黑底 + 粉紫霓虹点缀
+BG = (0.063, 0.043, 0.122, 1)              # #100B1F
+CARD = (0.115, 0.085, 0.21, 0.88)          # 半透明卡片，让背景羽化图微微透出
+CARD_SOLID = (0.125, 0.09, 0.23, 1)
+ACCENT = (0.76, 0.46, 1.0, 1)              # 薰衣草紫
+PINK = (1.0, 0.44, 0.85, 1)                # 霓虹粉
+TEXT = (0.95, 0.93, 1.0, 1)
+MUTED = (0.72, 0.65, 0.84, 1)
 
 
 def register_fonts() -> bool:
@@ -67,6 +80,105 @@ def register_fonts() -> bool:
 
 
 register_fonts()
+
+
+# --------------------------------------------------------------------------- #
+# UI 回调异常兜底：Kivy 主循环里的未捕获异常默认会直接退出 Python 进程
+# （Android 上表现为「闪退」+ exit-info status=255）。这里记录异常并保持运行，
+# 避免单个按钮回调写错就把整个应用带走。
+# --------------------------------------------------------------------------- #
+class _KeepAliveExceptionHandler(ExceptionHandler):
+    def handle_exception(self, inst):
+        Logger.exception('Unhandled callback exception (kept app alive)')
+        try:
+            app = App.get_running_app()
+            if app is not None and hasattr(app, 'status'):
+                app.status.text = f'操作出错（已保持运行）：{inst}'
+        except Exception:
+            pass
+        return ExceptionManager.PASS
+
+
+ExceptionManager.add_handler(_KeepAliveExceptionHandler())
+
+
+def ncm_display_name(display_name: str, last_segment: str = '') -> str:
+    """从 SAF 文件名或 URI 最后一段里挑出合法的 .ncm 文件名，挑不到返回空串。
+
+    部分 OEM 选择器对多选 URI 返回的 _display_name 不带扩展名，而 lastPathSegment
+    （如 "primary:Download/xxx.ncm"）里仍带完整文件名，因此做两层兜底。
+    """
+    for raw in (display_name, unquote(last_segment or '')):
+        name = (raw or '').replace('\\', '/').rsplit('/', 1)[-1].strip()
+        if name.lower().endswith('.ncm') and len(name) > 4:
+            return name
+    return ''
+
+
+def _collect_picker_uri_strings(intent) -> list[str]:
+    """从系统选择器返回的 Intent 里尽量收齐 URI 字符串。
+
+    标准行为在 ClipData（多选）或 getData()（单选）里；部分 OEM 文件管理器会把
+    选中项放在 extras 的列表/数组或单个 Uri 里，这里一并兜底。转成字符串是为了
+    安全跨线程传给后台复制线程。
+    """
+    found = []
+
+    def add(raw):
+        try:
+            s = str(raw)
+        except Exception:
+            return
+        if s and (s.startswith('content://') or s.startswith('file://')) and s not in found:
+            found.append(s)
+
+    try:
+        clips = intent.getClipData()
+        if clips is not None:
+            for index in range(int(clips.getItemCount())):
+                try:
+                    item = clips.getItemAt(index)
+                    uri = item.getUri() if item is not None else None
+                    if uri is not None:
+                        add(uri.toString())
+                except Exception as exc:
+                    Logger.warning(f'SAF ClipData item {index} error: {exc}')
+    except Exception as exc:
+        Logger.warning(f'SAF getClipData error: {exc}')
+
+    try:
+        data_uri = intent.getData()
+        if data_uri is not None:
+            add(data_uri.toString())
+    except Exception as exc:
+        Logger.warning(f'SAF getData error: {exc}')
+
+    if not found:
+        try:
+            extras = intent.getExtras()
+            if extras is not None:
+                keys = extras.keySet().toArray()
+                for key_obj in keys:
+                    key = str(key_obj)
+                    try:
+                        val = extras.get(key)
+                    except Exception:
+                        continue
+                    if val is None:
+                        continue
+                    if isinstance(val, str):
+                        add(val)
+                    else:
+                        try:
+                            n = int(val.size()) if hasattr(val, 'size') else len(val)
+                            for i in range(n):
+                                v = val.get(i) if hasattr(val, 'get') else val[i]
+                                add(getattr(v, 'toString', lambda: v)())
+                        except Exception:
+                            pass
+        except Exception as exc:
+            Logger.warning(f'SAF extras scan error: {exc}')
+    return found
 
 
 # --------------------------------------------------------------------------- #
@@ -265,6 +377,150 @@ def convert_batch(files, out_dir=None, use_title=True, skip=True,
 
 
 # --------------------------------------------------------------------------- #
+# 圆角方形 UI 组件 + Gemini 羽化背景
+# --------------------------------------------------------------------------- #
+_TEX_CACHE: dict = {}
+
+
+def _load_tex(filename: str):
+    """加载素材纹理并缓存引用（防止被 GC 回收后纹理丢失）。"""
+    if filename not in _TEX_CACHE:
+        path = ASSETS_DIR / filename
+        tex = CoreImage(str(path)).texture if path.is_file() else None
+        _TEX_CACHE[filename] = tex
+    return _TEX_CACHE[filename]
+
+
+class RoundedButton(Button):
+    """圆角方形按钮：按下平滑变色，primary 走粉紫渐变交叉淡入。"""
+
+    press_t = NumericProperty(0.0)
+
+    def __init__(self, text='', variant='secondary', radius=dp(14), **kw):
+        super().__init__(text=text, **kw)
+        self.background_normal = ''
+        self.background_down = ''
+        self.background_color = (0, 0, 0, 0)
+        self.variant = variant
+        self.radius = radius
+        self.color = TEXT
+        self.font_size = '14sp'
+        if variant == 'primary':
+            self.bold = True
+            self._press_target = None      # 使用第二张渐变纹理交叉淡入
+            self._border_normal = (1.0, 1.0, 1.0, 0.28)
+            self._border_press = (1.0, 0.75, 0.92, 0.85)
+        elif variant == 'danger':
+            self._press_target = (0.82, 0.24, 0.56)
+            self._border_normal = (1.0, 0.42, 0.72, 0.30)
+            self._border_press = (1.0, 0.50, 0.78, 0.75)
+            self._base_rgba = (0.25, 0.12, 0.24, 0.94)
+        else:
+            self._press_target = (0.48, 0.25, 0.88)   # 按下变成霓虹紫
+            self._border_normal = (0.68, 0.44, 1.0, 0.34)
+            self._border_press = (0.95, 0.62, 1.0, 0.85)
+            self._base_rgba = (0.13, 0.09, 0.25, 0.92)
+        if variant == 'primary':
+            self._base_rgba = (1.0, 1.0, 1.0, 1.0)
+
+        with self.canvas.before:
+            self._c_base = Color(*self._base_rgba)
+            self._rect = RoundedRectangle(
+                pos=self.pos, size=self.size, radius=[self.radius])
+            if variant == 'primary':
+                self._rect.texture = _load_tex('btn_gradient.png')
+            self._c_press = Color(0, 0, 0, 0)
+            self._rect_press = RoundedRectangle(
+                pos=self.pos, size=self.size, radius=[self.radius])
+            if variant == 'primary':
+                self._rect_press.texture = _load_tex('btn_gradient_press.png')
+            self._c_border = Color(*self._border_normal)
+            self._line = Line(
+                rounded_rectangle=(self.x, self.y, self.width, self.height, self.radius),
+                width=dp(1.2))
+        self.bind(pos=self._sync_canvas, size=self._sync_canvas,
+                  state=self._update_state, disabled=self._update_state)
+        self._sync_canvas()
+        self._update_state()
+
+    def _sync_canvas(self, *_):
+        self._rect.pos = self.pos
+        self._rect.size = self.size
+        self._rect_press.pos = self.pos
+        self._rect_press.size = self.size
+        self._line.rounded_rectangle = (self.x, self.y, self.width, self.height, self.radius)
+
+    def on_press_t(self, *_):
+        t = self.press_t
+        if self.variant == 'primary':
+            # 底层渐变保持不变，上层按下渐变的透明度从 0 -> 1 淡入
+            self._c_press.rgba = (1.0, 1.0, 1.0, t)
+        else:
+            r, g, b = self._press_target
+            self._c_press.rgba = (r, g, b, t)
+
+    def _update_state(self, *_):
+        Animation.cancel_all(self, 'press_t')
+        down = self.state == 'down' and not self.disabled
+        Animation(press_t=1.0 if down else 0.0, duration=0.13, t='out_cubic').start(self)
+        self.opacity = 0.45 if self.disabled else 1.0
+        bc = self._border_press if down else self._border_normal
+        self._c_border.rgba = bc
+
+
+class RoundedCard(BoxLayout):
+    """圆角卡片容器，半透明底色 + 细霓虹描边，叠在 Gemini 背景上方。"""
+
+    def __init__(self, bg_rgba=CARD, border_rgba=(0.68, 0.44, 1.0, 0.22),
+                 radius=dp(16), **kw):
+        super().__init__(**kw)
+        self.radius = radius
+        with self.canvas.before:
+            Color(*bg_rgba)
+            self._rr = RoundedRectangle(pos=self.pos, size=self.size,
+                                        radius=[self.radius])
+            Color(*border_rgba)
+            self._ln = Line(rounded_rectangle=(self.x, self.y, self.width,
+                                              self.height, self.radius),
+                            width=dp(1))
+        self.bind(pos=self._sync_card, size=self._sync_card)
+
+    def _sync_card(self, *_):
+        self._rr.pos = self.pos
+        self._rr.size = self.size
+        self._ln.rounded_rectangle = (self.x, self.y, self.width, self.height, self.radius)
+
+
+class GeminiBackdrop(Widget):
+    """底层羽化 Gemini 背景：保持宽高比居中偏下放置，绝不遮挡交互。"""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.tex = _load_tex('gemini_bg.png')
+        with self.canvas.before:
+            Color(1, 1, 1, 1)
+            self._rect = Rectangle(pos=(0, 0), size=(1, 1), texture=self.tex)
+        self.bind(pos=self._layout_bg, size=self._layout_bg)
+        self._layout_bg()
+
+    def _layout_bg(self, *_):
+        if not self.tex or not self.width or not self.height:
+            return
+        tex_w, tex_h = self.tex.size
+        ratio = tex_h / tex_w if tex_w else 1.34
+        w = min(self.width * 0.98, self.height * 0.66)
+        h = w * ratio
+        if h > self.height * 0.78:
+            h = self.height * 0.78
+            w = h / ratio
+        # 居中略偏下，顶部标题区保持干净
+        x = self.x + (self.width - w) / 2
+        y = self.y + self.height * 0.40 - h / 2
+        self._rect.pos = (x, max(self.y, y))
+        self._rect.size = (w, h)
+
+
+# --------------------------------------------------------------------------- #
 # UI
 # --------------------------------------------------------------------------- #
 class NCMApp(App):
@@ -280,49 +536,69 @@ class NCMApp(App):
             activity.bind(on_activity_result=self._on_picker_result)
             self._picker_bound = True
 
-        root = BoxLayout(orientation='vertical', padding=dp(14), spacing=dp(10))
+        content = BoxLayout(orientation='vertical', padding=dp(16), spacing=dp(10))
 
-        title = Label(text='NCM Studio', font_size='26sp', bold=True, color=TEXT,
-                      size_hint_y=None, height=dp(44), halign='left', valign='middle')
+        title_row = BoxLayout(orientation='horizontal', size_hint_y=None, height=dp(46))
+        title = Label(text='NCM Studio', font_size='28sp', bold=True, color=TEXT,
+                      size_hint_x=1, halign='left', valign='middle')
         title.bind(size=lambda *_: setattr(title, 'text_size', (title.width, None)))
-        root.add_widget(title)
+        tag = Label(text='NEON', font_size='11sp', bold=True, color=PINK,
+                    size_hint_x=None, width=dp(52), halign='right', valign='middle')
+        title_row.add_widget(title)
+        title_row.add_widget(tag)
+        content.add_widget(title_row)
 
-        sub = Label(text='选择 .ncm 文件，转换为原始 MP3 / FLAC', font_size='13sp',
-                    color=MUTED, size_hint_y=None, height=dp(22), halign='left')
+        sub = Label(text='选择 .ncm 文件，转换为原始 MP3 / FLAC（保留封面与标签）',
+                    font_size='12sp', color=MUTED, size_hint_y=None, height=dp(22),
+                    halign='left', valign='middle')
         sub.bind(size=lambda *_: setattr(sub, 'text_size', (sub.width, None)))
-        root.add_widget(sub)
+        content.add_widget(sub)
 
         if IS_ANDROID:
-            choose = Button(text='从设备选择 .ncm 文件', size_hint_y=None, height=dp(48),
-                            background_color=CARD, background_normal='')
+            choose_card = RoundedCard(size_hint_y=None, height=dp(58), padding=dp(5))
+            choose = RoundedButton(text='从设备选择 .ncm 文件', variant='primary',
+                                   radius=dp(12), size_hint_y=1)
             choose.bind(on_release=self.choose_android_files)
-            root.add_widget(choose)
+            choose_card.add_widget(choose)
+            content.add_widget(choose_card)
+
+            sel_card = RoundedCard(size_hint_y=None, height=dp(76), padding=dp(10),
+                                   orientation='vertical')
             self.selection_label = Label(text='尚未选择文件', font_size='12sp',
-                                         color=MUTED, size_hint_y=None, height=dp(68),
-                                         halign='left', valign='middle')
+                                         color=MUTED, halign='left', valign='middle',
+                                         size_hint_y=1)
             self.selection_label.bind(size=lambda *_: setattr(
                 self.selection_label, 'text_size', (self.selection_label.width, None)))
-            root.add_widget(self.selection_label)
+            self.count_label = Label(text='未选择文件', font_size='13sp', bold=True,
+                                     color=ACCENT, size_hint_y=None, height=dp(22),
+                                     halign='left', valign='middle')
+            self.count_label.bind(size=lambda *_: setattr(
+                self.count_label, 'text_size', (self.count_label.width, None)))
+            sel_card.add_widget(self.selection_label)
+            sel_card.add_widget(self.count_label)
+            content.add_widget(sel_card)
         else:
+            chooser_card = RoundedCard(size_hint_y=1, padding=dp(4))
             self.chooser = FileChooserListView(path=start_dir(), filters=['*.ncm'],
                                                multiselect=True, size_hint_y=1)
             self.chooser.bind(selection=self.on_selection)
-            root.add_widget(self.chooser)
+            chooser_card.add_widget(self.chooser)
+            content.add_widget(chooser_card)
+            self.count_label = Label(text='未选择文件', font_size='13sp', color=MUTED,
+                                     size_hint_y=None, height=dp(22))
 
-        self.count_label = Label(text='未选择文件', font_size='13sp', color=MUTED,
-                                 size_hint_y=None, height=dp(22))
-        root.add_widget(self.count_label)
+        content.add_widget(self._option_row('用歌名命名文件', True, 'opt_title'))
+        content.add_widget(self._option_row('跳过已存在的文件', True, 'opt_skip'))
 
-        root.add_widget(self._option_row('用歌名命名文件', True, 'opt_title'))
-        root.add_widget(self._option_row('跳过已存在的文件', True, 'opt_skip'))
+        self.progress = ProgressBar(max=1, value=0, size_hint_y=None, height=dp(8))
+        content.add_widget(self.progress)
 
-        self.progress = ProgressBar(max=1, value=0, size_hint_y=None, height=dp(10))
-        root.add_widget(self.progress)
-
-        self.status = Label(text='就绪', font_size='13sp', color=TEXT, size_hint_y=None,
-                            height=dp(24), halign='left')
+        info_card = RoundedCard(orientation='vertical', size_hint_y=1,
+                                minimum_height=dp(110), padding=dp(10), spacing=dp(4))
+        self.status = Label(text='就绪', font_size='13sp', bold=True, color=TEXT,
+                            size_hint_y=None, height=dp(24), halign='left', valign='middle')
         self.status.bind(size=lambda *_: setattr(self.status, 'text_size', (self.status.width, None)))
-        root.add_widget(self.status)
+        info_card.add_widget(self.status)
 
         self.log_label = Label(text='', font_size='11sp', color=MUTED, size_hint_y=None,
                                halign='left', valign='top')
@@ -330,36 +606,45 @@ class NCMApp(App):
                                                      (self.log_label.width, None)))
         self.log_label.bind(texture_size=lambda *_: setattr(self.log_label, 'height',
                                                             self.log_label.texture_size[1]))
-        scroll = ScrollView(size_hint_y=None, height=dp(96))
+        scroll = ScrollView(size_hint_y=1)
         scroll.add_widget(self.log_label)
-        root.add_widget(scroll)
+        info_card.add_widget(scroll)
+        content.add_widget(info_card)
 
         row = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(10))
-        self.btn_go = Button(text='开始转换', background_color=ACCENT, background_normal='')
+        self.btn_go = RoundedButton(text='开始转换', variant='primary')
         self.btn_go.bind(on_release=self.start)
-        self.btn_cancel = Button(text='取消', background_color=(0.25, 0.16, 0.19, 1),
-                                 background_normal='', disabled=True)
+        self.btn_cancel = RoundedButton(text='取消', variant='danger', disabled=True)
         self.btn_cancel.bind(on_release=self.cancel)
-        btn_out = Button(text='输出目录', background_color=CARD, background_normal='')
+        btn_out = self.btn_out = RoundedButton(text='输出目录', variant='secondary')
         btn_out.bind(on_release=self.show_out_dir)
         row.add_widget(btn_out)
         row.add_widget(self.btn_cancel)
         row.add_widget(self.btn_go)
-        root.add_widget(row)
+        content.add_widget(row)
+
+        # 底层放羽化 Gemini 背景，上层放内容卡片
+        root = FloatLayout()
+        root.add_widget(GeminiBackdrop(size_hint=(1, 1), pos=(0, 0)))
+        root.add_widget(content)
+        content.size_hint = (1, 1)
+        content.pos_hint = {'x': 0, 'y': 0}
 
         Clock.schedule_once(lambda *_: request_storage_permissions(), 0.5)
         return root
 
     def _option_row(self, text, active, attr):
-        row = BoxLayout(size_hint_y=None, height=dp(30), spacing=dp(6))
-        cb = CheckBox(active=active, size_hint_x=None, width=dp(34),
-                      color=ACCENT)
+        card = RoundedCard(size_hint_y=None, height=dp(38), padding=(dp(8), dp(0), dp(12), dp(0)),
+                           spacing=dp(8), radius=dp(12),
+                           bg_rgba=(0.11, 0.08, 0.20, 0.80))
+        cb = CheckBox(active=active, size_hint_x=None, width=dp(36),
+                      color=PINK)
         setattr(self, attr, cb)
-        lb = Label(text=text, font_size='13sp', color=TEXT, halign='left')
+        lb = Label(text=text, font_size='13sp', color=TEXT, halign='left', valign='middle')
         lb.bind(size=lambda *_: setattr(lb, 'text_size', (lb.width, None)))
-        row.add_widget(cb)
-        row.add_widget(lb)
-        return row
+        card.add_widget(cb)
+        card.add_widget(lb)
+        return card
 
     # ---- 选择 ----
     def choose_android_files(self, *_):
@@ -386,66 +671,84 @@ class NCMApp(App):
             if result_code != -1 or intent is None:
                 self._post(lambda: setattr(self.status, 'text', '已取消选择'))
                 return
-            from jnius import autoclass
-            PythonActivity = autoclass('org.kivy.android.PythonActivity')
-            resolver = PythonActivity.mActivity.getContentResolver()
-            uris = []
-            clips = intent.getClipData()
-            if clips is not None:
-                for index in range(int(clips.getItemCount())):
-                    uri = clips.getItemAt(index).getUri()
-                    if uri is not None:
-                        uris.append(uri)
-            if not uris:
-                uri = intent.getData()
-                if uri is not None:
-                    uris.append(uri)
-            errors = []
-            opened = []
-            for uri in uris:
-                name = _uri_display_name(resolver, uri)
-                if not name.lower().endswith('.ncm'):
-                    continue
-                safe_name = Path(name).name
-                try:
-                    opened.append((_open_content_uri_fd(resolver, uri), safe_name))
-                except Exception as exc:
-                    errors.append(f'{safe_name}: {exc}')
-            Clock.schedule_once(lambda _dt: self._copy_selected_inputs(
-                opened, errors), 0)
+            uri_strings = _collect_picker_uri_strings(intent)
+            Logger.info(f'SAF picker returned {len(uri_strings)} uri(s): {intent}')
+            self._import_seq = getattr(self, '_import_seq', 0) + 1
+            seq = self._import_seq
+            self.status.text = '正在读取所选文件…'
+            Thread(target=self._import_saf_uris,
+                   args=(uri_strings, seq), daemon=True).start()
         except Exception as exc:
+            Logger.exception('Failed to start SAF import')
             self._post(lambda e=exc: setattr(
                 self.status, 'text', f'读取所选文件失败：{e}'))
 
-    def _copy_selected_inputs(self, opened, errors):
+    def _import_saf_uris(self, uri_strings, seq):
+        """后台线程读取 SAF URI 并复制到私有目录，避免阻塞主线程触发 ANR。"""
         selected = []
+        errors = []
+        non_ncm = 0
         try:
+            from jnius import autoclass
+            Uri = autoclass('android.net.Uri')
+            PythonActivity = autoclass('org.kivy.android.PythonActivity')
+            resolver = PythonActivity.mActivity.getContentResolver()
+
             import_dir = self._android_user_data_dir / 'selected-inputs'
             import_dir.mkdir(parents=True, exist_ok=True)
-            for fd, name in opened:
-                destination = import_dir / f'{uuid4().hex}_{name}'
+            total = len(uri_strings)
+            for index, uri_str in enumerate(uri_strings, start=1):
+                self._post(lambda i=index, n=total: setattr(
+                    self.status, 'text', f'正在导入第 {i}/{n} 个文件…'))
+                uri = Uri.parse(uri_str)
                 try:
-                    with os.fdopen(fd, 'rb') as source, destination.open('wb') as target:
-                        shutil.copyfileobj(source, target, 1024 * 1024)
-                    selected.append(str(destination))
+                    display = _uri_display_name(resolver, uri)
+                    try:
+                        segment = str(uri.getLastPathSegment() or '')
+                    except Exception:
+                        segment = ''
+                    name = ncm_display_name(display, segment)
+                    if not name:
+                        non_ncm += 1
+                        Logger.info(f'SAF skip non-ncm: display={display!r} '
+                                    f'segment={segment!r} uri={uri_str}')
+                        continue
+                    safe_name = Path(name).name
+                    destination = import_dir / f'{uuid4().hex}_{safe_name}'
+                    fd = None
+                    try:
+                        fd = _open_content_uri_fd(resolver, uri)
+                        with os.fdopen(fd, 'rb') as source:
+                            fd = None      # 交由 with 负责关闭
+                            with destination.open('wb') as target:
+                                shutil.copyfileobj(source, target, 1024 * 1024)
+                        selected.append(str(destination))
+                    except Exception as exc:
+                        Logger.exception(f'SAF import failed for {uri_str}')
+                        destination.unlink(missing_ok=True)
+                        errors.append(f'{safe_name}: {exc}')
+                    finally:
+                        if fd is not None:
+                            os.close(fd)
                 except Exception as exc:
-                    destination.unlink(missing_ok=True)
-                    errors.append(f'{name}: {exc}')
+                    Logger.exception(f'SAF open failed for {uri_str}')
+                    errors.append(f'{uri_str[-40:]}: {exc}')
             selected_paths = {Path(path) for path in selected}
             for old_path in import_dir.iterdir():
                 if old_path.is_file() and old_path not in selected_paths:
                     old_path.unlink(missing_ok=True)
             if errors:
                 status = f'有 {len(errors)} 个文件无法读取：{errors[0]}'
+            elif selected:
+                status = f'选择完成（{len(selected)} 个文件）'
             else:
-                status = '选择完成' if selected else '请选择 .ncm 文件'
-            self._post(lambda: self._show_android_selection(selected, status))
+                status = '未读到 .ncm 文件（请勾选文件后点底部「完成」）'
+            if non_ncm and selected:
+                status += f' · 跳过 {non_ncm} 个非 .ncm'
+            if seq == getattr(self, '_import_seq', 0):
+                self._post(lambda s=selected, st=status: self._show_android_selection(s, st))
         except Exception as exc:
-            for fd, _ in opened:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
+            Logger.exception('SAF import worker crashed')
             self._post(lambda e=exc: setattr(
                 self.status, 'text', f'复制所选文件失败：{e}'))
 
@@ -464,8 +767,19 @@ class NCMApp(App):
         self.files = collect_ncm(selection)
         self.count_label.text = f'已选择 {len(self.files)} 个文件' if self.files else '未选择文件'
 
-    def show_out_dir(self):
-        self._log(f'输出目录：{output_root()}')
+    def show_out_dir(self, *_):
+        if IS_ANDROID:
+            try:
+                if _android_sdk() >= 29:
+                    msg = '输出位置：Music/NCM Studio（系统「文件管理 → 音乐」或「手机存储/Music/NCM Studio」）'
+                else:
+                    msg = f'输出目录：{output_root()}'
+            except Exception:
+                msg = f'输出目录：{output_root()}'
+        else:
+            msg = f'输出目录：{output_root()}'
+        self.status.text = msg
+        self._log(msg)
 
     # ---- 转换 ----
     def start(self, *_):

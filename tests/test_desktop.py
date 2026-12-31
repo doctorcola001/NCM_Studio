@@ -39,10 +39,12 @@ def qapp():
 
 
 def _wait(win, timeout_ms=15000):
+    worker = win.worker
     loop = QEventLoop()
-    win.worker.allDone.connect(lambda *_: loop.quit())
+    worker.allDone.connect(lambda *_: loop.quit())
     QTimer.singleShot(timeout_ms, loop.quit)
     loop.exec()
+    worker.wait(timeout_ms)          # allDone 发出时线程尚未完全退出，等它收尾再返回
 
 
 def test_window_builds(qapp):
@@ -71,7 +73,7 @@ def test_add_and_convert(qapp, tmp_path):
     _wait(win)
 
     assert item.text(3) == '完成'
-    out = tmp_path / 'out' / '测试曲.mp3'
+    out = tmp_path / 'out' / '测试曲 - 歌手.mp3'
     assert out.exists()
     # 写了标签，字节数会比源文件略大，改用标签内容校验
     from mutagen import File
