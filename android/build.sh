@@ -42,6 +42,15 @@ if [[ -x "$JAVA17_HOME/bin/javac" ]]; then
     export PATH="$JAVA_HOME/bin:$PATH"
 fi
 
+# Gradle sizes several worker pools from Runtime.availableProcessors(). On hosts
+# exposing many CPUs to a memory-limited container this can exhaust native
+# threads before compilation starts. Keep a conservative default, while honoring
+# an explicit ActiveProcessorCount already supplied by the caller.
+case " ${JAVA_TOOL_OPTIONS:-} " in
+    *" -XX:ActiveProcessorCount="*) ;;
+    *) export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-XX:ActiveProcessorCount=${JAVA_ACTIVE_PROCESSORS:-2}" ;;
+esac
+
 echo "==> 同步核心到 android/ncmdump（构建产物，勿手改）"
 rm -rf ncmdump
 cp -r ../ncmdump ./ncmdump

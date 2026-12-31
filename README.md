@@ -13,11 +13,18 @@
 
 | 部分 | 状态 |
 |---|---|
-| 转换核心 `ncmdump/core.py` | 完成，54 项自动测试全绿，并已用真实 `.ncm` 文件人工回归 |
+| 转换核心 `ncmdump/core.py` | 完成；自动测试 57 项通过、5 项跳过，并已用真实 `.ncm` 文件人工回归 |
 | 桌面端 `desktop/app.py` | 完成，GUI 与 `--cli` 均实测可用 |
 | Windows 包 | 已构建：`dist/NCM_Studio.exe`（单文件、无控制台） |
-| Android 端 `android/main.py` | 代码完成，Buildozer / GitHub Actions 构建链已配置 |
-| 实际使用验证 | 人工批量转换无异常，封面与元数据正常保留，速度很快 |
+| Android 端 `android/main.py` | 2.0.1 预览版已构建并在真机验证；支持 SAF 多选导入与 Gemini Neon 界面 |
+| 实际使用验证 | 转换结果、封面与元数据正常；输出名为「标题 - 歌手」且不带 `.ncm` 后缀 |
+
+## Android 预览版 2.0.1
+
+- APK：[ncmstudio-2.0.1-arm64-v8a_armeabi-v7a-debug.apk](https://github.com/doctorcola001/NCM_Studio/releases/download/v2.0.1-android-preview/ncmstudio-2.0.1-arm64-v8a_armeabi-v7a-debug.apk)
+- SHA-256：`c24a3c35ced0bffefc1ef03c12baaaf3bb75351bb633f64412f3ff1fc59780ff`
+- 这是 debug 签名的预览构建，不是面向公开商店分发的正式签名版。
+- 变更：修复 Android 按钮回调闪退与 SAF 多选导入；新增 Gemini Neon 圆角 UI；输出文件默认按「标题 - 歌手」命名。
 
 ## 功能特点
 
@@ -58,6 +65,8 @@ pyinstaller build/ncm_studio.spec --noconfirm
 
 ### Android APK
 
+已发布的预览 APK 可从 [GitHub Releases](https://github.com/doctorcola001/NCM_Studio/releases/tag/v2.0.1-android-preview) 获取。它使用 debug 签名，仅供预览和测试。
+
 推荐使用 GitHub Actions，无需本地配置 Android SDK / NDK：
 
 1. 打开仓库的 Actions 页面
@@ -70,6 +79,8 @@ pyinstaller build/ncm_studio.spec --noconfirm
 ```bash
 bash android/build.sh debug
 ```
+
+构建脚本默认将 JVM 可见处理器数限制为 2，避免高核数/容器环境下 Gradle 创建过多工作线程；可通过 `JAVA_ACTIVE_PROCESSORS` 调整。也可在已有 `JAVA_TOOL_OPTIONS` 中自行设置 `-XX:ActiveProcessorCount`。
 
 产物在 `android/bin/`。
 
@@ -132,6 +143,10 @@ python -m pytest tests -q
 3. `--cli` 模式目前为串行处理，没有并发。
 4. Release APK 签名未提交到仓库，正式分发前需要自行配置 keystore。
 5. Android 端仍建议在目标真机上验证存储权限、批量转换内存占用和耗时。
+
+## 开发特别鸣谢
+
+特别感谢 **DeepSeek V4.1 Flash**、**Kimi K3.2 Flash**，以及最重要的 **GPT 6.2 Sol**，在本次项目接管、问题排查、Android 构建和文档收尾中的协助。
 
 ## 致谢
 
